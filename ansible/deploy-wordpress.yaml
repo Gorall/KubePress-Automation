@@ -1,0 +1,72 @@
+---
+- name: Deploy WordPress on Kubernetes
+  hosts: local
+  gather_facts: yes
+  vars:
+    k8s_manifests_dir: "../k8s"
+    monitoring_dir: "../monitoring"
+    
+  tasks:
+    - name: Check if kubectl is installed
+      command: kubectl version --client
+      register: kubectl_check
+      changed_when: false
+      failed_when: false
+
+    - name: Fail if kubectl not found
+      fail:
+        msg: "kubectl is not installed. Please install it first."
+      when: kubectl_check.rc != 0
+
+    - name: Apply namespace
+      command: kubectl apply -f {{ k8s_manifests_dir }}/00-namespace.yaml
+      register: namespace_result
+      changed_when: "'created' in namespace_result.stdout or 'configured' in namespace_result.stdout"
+
+    - name: Apply MySQL deployment
+      command: kubectl apply -f {{ k8s_manifests_dir }}/01-mysql.yaml
+      register: mysql_result
+      changed_when: "'created' in mysql_result.stdout or 'configured' in mysql_result.stdout"
+
+    - name: Wait for MySQL to be ready
+      command: kubectl wait --for=condition=ready pod -l app=mysql -n wordpress --timeout=300s
+      register: mysql_wait
+      changed_when: false
+
+    - name: Apply WordPress deployment
+      command: kubectl apply -f {{ k8s_manifests_dir }}/02-wordpress.yaml
+      register: wordpress_result
+      changed_when: "'created' in wordpress_result.stdout or 'configured' in wordpress_result.stdout"
+
+    - name: Apply network policies
+      command: kubectl apply -f {{ k8s_manifests_dir }}/03-network-policies.yaml
+      register: netpol_result
+      changed_when: "'created' in netpol_result.stdout or 'configured' in netpol_result.stdout"
+
+    - name: Wait for WordPress to be ready
+      command: kubectl wait --for=condition=ready pod -l app=wordpress -n wordpress --timeout=300s
+      register: wordpress_wait
+      changed_when: false
+
+    - name: Get WordPress service details
+      command: kubectl get svc wordpress -n wordpress -o wide
+      register: wordpress_svc
+      changed_when: false
+
+    - name: Display WordPress access information
+      debug:
+        msg: "{{ wordpress_svc.stdout_lines }}"
+
+    - name: Install Prometheus (if monitoring enabled)
+      command: kubectl apply -f {{ monitoring_dir }}/prometheus.yaml
+      when: monitoring_enabled | default(true)
+      register: prometheus_result
+      changed_when: "'created' in prometheus_result.stdout or 'configured' in prometheus_result.stdout"
+      ignore_errors: yes
+
+    - name: Summary
+      debug:
+        msg:
+          - "✅ WordPress deployed successfully!"
+          - "Access your WordPress site using the LoadBalancer IP"
+          - "Run: kubectl get svc wordpress -n wordpress"
